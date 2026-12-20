@@ -21,7 +21,7 @@ Use the arrow keys and Space to select tools. Press Enter to continue. In **Buil
 | Ubuntu Desktop and Server | Yes | Yes | Latest LTS point release |
 | Windows 11 | Yes | Yes | Current English US release |
 | Memtest86+ | Yes | Yes | Latest GRUB ISOs |
-| SystemRescue, Rescuezilla and Hiren’s BootCD PE | Yes | — | Latest stable releases |
+| SystemRescue and Hiren’s BootCD PE | Yes | — | Latest stable releases |
 
 The builder uses the latest stable Ventoy and generates separate boot menus for legacy x86 BIOS, x86-64 UEFI and ARM64 UEFI. Each menu shows the matching images. ARM64 requires compatible UEFI firmware and hardware support in the image. Apple Silicon Macs can run the builder. Their native boot picker cannot start Ventoy directly.
 
@@ -45,7 +45,7 @@ uv run rescue-usb --only systemrescue --local systemrescue.amd64=/path/to/custom
 uv run rescue-usb --only memtest --image /tmp/rescue-test.img --size-gb 2 --no-storage
 ```
 
-`--only` accepts `desktop server systemrescue rescuezilla hirens memtest windows`. Version pins accept these keys, `ubuntu` for both editions, and `ventoy`. Older releases need published checksums and matching downloads. Use `--local TOOL.ARCH=/path/to/file.iso` for archived Windows or Hiren’s versions. The architecture keys are `amd64` and `arm64`.
+`--only` accepts `desktop server systemrescue hirens memtest windows`. Version pins accept these keys, `ubuntu` for both editions, and `ventoy`. Older releases need published checksums and matching downloads. Use `--local TOOL.ARCH=/path/to/file.iso` for archived Windows or Hiren’s versions. The architecture keys are `amd64` and `arm64`.
 
 ## Disk layout and compression
 

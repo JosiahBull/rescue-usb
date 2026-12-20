@@ -13,12 +13,11 @@ TITLES = {
     "desktop": "Ubuntu Desktop",
     "server": "Ubuntu Server",
     "systemrescue": "SystemRescue",
-    "rescuezilla": "Rescuezilla",
     "hirens": "Hiren's BootCD PE",
     "memtest": "Memtest86+",
     "windows": "Windows 11",
 }
-X86_ONLY = {"systemrescue", "rescuezilla", "hirens"}
+X86_ONLY = {"systemrescue", "hirens"}
 CURL = [
     "curl",
     "-q",
@@ -74,24 +73,18 @@ def checksum(url, filename):
     raise ValueError(f"No checksum for {filename} at {url}. Try another version.")
 
 
-def github(key, pin):
-    repo = "ventoy/Ventoy" if key == "ventoy" else "rescuezilla/rescuezilla"
-    tag = ("v" if key == "ventoy" else "") + pin
-    ref = f"tags/{tag}" if pin else "latest"
-    release = json.loads(fetch(f"https://api.github.com/repos/{repo}/releases/{ref}"))
+def ventoy(pin):
+    ref = f"tags/v{pin}" if pin else "latest"
+    release = json.loads(fetch(f"https://api.github.com/repos/ventoy/Ventoy/releases/{ref}"))
     version = release["tag_name"].removeprefix("v")
-    if key == "ventoy":
-        name = f"ventoy-{version}-linux.tar.gz"
-    else:
-        name = match(r"(rescuezilla-[\w.-]+-64bit[\w.-]*\.iso)", release["body"], key)
+    name = f"ventoy-{version}-linux.tar.gz"
     for item in release["assets"]:
         if item["name"] == name:
             url = item["browser_download_url"]
             digest = (item.get("digest") or "").removeprefix("sha256:")
             if not digest:
-                sums = "sha256.txt" if key == "ventoy" else "SHA256SUM"
-                digest = checksum(urljoin(url, sums), name)
-            return Asset(key, version, "all" if key == "ventoy" else "amd64", url, digest)
+                digest = checksum(urljoin(url, "sha256.txt"), name)
+            return Asset("ventoy", version, "all", url, digest)
     raise ValueError(f"Missing release file {name}")
 
 
@@ -111,8 +104,8 @@ def resolve(key, arch, pin=""):
         raise ValueError("Enter a release version such as 26.04.1 or 13.03")
     if key in X86_ONLY and arch != "amd64":
         raise ValueError(f"{TITLES[key]} is only available for x86-64")
-    if key in ("ventoy", "rescuezilla"):
-        return github(key, pin)
+    if key == "ventoy":
+        return ventoy(pin)
     if key in ("desktop", "server"):
         version = pin or ubuntu_lts()
         flavor = "desktop" if key == "desktop" else "live-server"
