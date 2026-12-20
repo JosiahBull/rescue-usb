@@ -1,0 +1,18 @@
+[project]
+name = "rescue-usb"
+version = "0.1.0"
+description = "Build an architecture-aware Ventoy rescue drive on macOS or Linux"
+requires-python = ">=3.11"
+dependencies = [
+    "fattools==1.1.23",
+    "playwright>=1.50",
+    "questionary>=2.1",
+    "rich>=13",
+]
+
+[project.scripts]
+rescue-usb = "rescue_usb.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"

@@ -1,0 +1,7 @@
+.venv/
+__pycache__/
+*.iso
+*.img
+*.zip
+*.part
+.ruff_cache/
