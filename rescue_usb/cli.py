@@ -74,9 +74,10 @@ def options():
 def configure(args):
     if args.only or args.list:
         return
+    title_width = max(map(len, TITLES.values()))
     labels = [
         q.Choice(
-            f"{title:<22} {'x86-64 only' if key in X86_ONLY else 'x86-64 + ARM64'}",
+            f"{title:<{title_width}}  {'x86-64 only' if key in X86_ONLY else 'x86-64 + ARM64'}",
             value=key,
             checked=True,
         )

@@ -12,8 +12,8 @@ ARCHES = ("amd64", "arm64")
 TITLES = {
     "desktop": "Ubuntu Desktop",
     "server": "Ubuntu Server",
-    "systemrescue": "SystemRescue",
-    "hirens": "Hiren's BootCD PE",
+    "systemrescue": "SystemRescue (Linux Tools)",
+    "hirens": "Hiren (Windows Tools)",
     "memtest": "Memtest86+",
     "windows": "Windows 11",
 }
