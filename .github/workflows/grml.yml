@@ -38,6 +38,14 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: false
+      - name: Allow nested user namespaces for grml-live
+        run: |
+          sudo apparmor_parser -r <<'PROFILE'
+          abi <abi/4.0>,
+          profile grml-builder flags=(unconfined) {
+            userns,
+          }
+          PROFILE
       - name: Build and verify ISO
         run: |
           uv run --frozen python -u - <<'PY'
@@ -49,7 +57,7 @@ jobs:
           arch = os.environ["ARCH"]
           out = Path("dist")
           out.mkdir()
-          iso = build_iso(GrmlBuild(arch, GRML_COMMIT), out)
+          iso = build_iso(GrmlBuild(arch, GRML_COMMIT), out, apparmor="grml-builder")
           name = f"grml-rescue-{arch}.iso"
           iso.rename(out / name)
           iso.with_suffix(".iso.sha256").rename(out / (name + ".sha256"))

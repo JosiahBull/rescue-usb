@@ -65,7 +65,7 @@ def run_builder(container, log):
             raise RuntimeError(f"Grml build failed. See {log}")
 
 
-def build_iso(request, cache):
+def build_iso(request, cache, *, apparmor="unconfined"):
     path = output_path(request, cache)
     with tempfile.TemporaryDirectory(dir=cache) as tmp:
         image_id = Path(tmp) / "image.id"
@@ -94,7 +94,7 @@ def build_iso(request, cache):
                 "--security-opt",
                 "seccomp=unconfined",
                 "--security-opt",
-                "apparmor=unconfined",
+                f"apparmor={apparmor}",
                 image_id.read_text().strip(),
                 request.arch,
             ],
