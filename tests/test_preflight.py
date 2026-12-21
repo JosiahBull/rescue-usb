@@ -104,9 +104,9 @@ class PreflightTests(unittest.TestCase):
             auth.assert_not_called()
             self.assertEqual(write.call_args.args[0][0], cli.sys.executable)
 
-    def test_grml_is_local_and_cache_is_verified_per_architecture(self):
+    def test_grml_commit_uses_verified_local_cache_per_architecture(self):
         for arch in catalog.ARCHES:
-            request = catalog.resolve("grml", arch)
+            request = catalog.resolve("grml", arch, catalog.GRML_COMMIT)
             self.assertIsInstance(request, catalog.GrmlBuild)
             self.assertIsNone(grml_build.cached(request, self.cache))
             path = grml_build.output_path(request, self.cache)

@@ -6,6 +6,7 @@ import subprocess
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
+from threading import Lock
 from urllib.parse import urljoin
 
 ARCHES = ("amd64", "arm64")
@@ -34,6 +35,9 @@ CURL = [
 
 
 GRML_COMMIT = (Path(__file__).with_name("grml") / "grml-live.commit").read_text().strip()
+GRML_SHA = re.compile("[a-f0-9]{40}")
+GRML_TAG = re.compile(r"grml-\d{4}\.\d{2}\.\d{2}-\d+\.\d+")
+_grml_lock = Lock()
 
 
 @dataclass(frozen=True)
@@ -43,7 +47,7 @@ class GrmlBuild:
     key = "grml"
 
     def __post_init__(self):
-        if self.arch not in ARCHES or not re.fullmatch("[a-f0-9]{40}", self.commit):
+        if self.arch not in ARCHES or not GRML_SHA.fullmatch(self.commit):
             raise ValueError("Grml needs a supported architecture and full grml-live commit SHA")
 
     @property
@@ -110,6 +114,32 @@ def ventoy(pin):
     raise ValueError(f"Missing release file {name}")
 
 
+def grml_release(arch, pin):
+    if pin and not pin.startswith("grml-"):
+        pin = f"grml-{pin}"
+    if pin and not GRML_TAG.fullmatch(pin):
+        raise ValueError("Expected a Grml release tag or a full grml-live commit SHA")
+    ref = f"tags/{pin}" if pin else "latest"
+    api = f"https://api.github.com/repos/JosiahBull/rescue-usb/releases/{ref}"
+    # Concurrent cache misses could otherwise see different latest releases.
+    with _grml_lock:
+        release = json.loads(fetch(api))
+        tag = release["tag_name"]
+        if not GRML_TAG.fullmatch(tag) or (pin and tag != pin):
+            raise ValueError(f"Unexpected Grml release tag {tag}")
+        files = {item["name"]: item for item in release["assets"]}
+        name = f"grml-rescue-{arch}.iso"
+        if name not in files or "SHA256SUMS" not in files:
+            raise ValueError(
+                f"Incomplete Grml release {tag}. Pin another tag or use --rebuild-grml."
+            )
+        digest = checksum(files["SHA256SUMS"]["browser_download_url"], name)
+    item = files[name]
+    if item.get("digest") and item["digest"] != f"sha256:{digest}":
+        raise ValueError(f"GitHub and SHA256SUMS disagree for {name}")
+    return Asset("grml", tag.removeprefix("grml-"), arch, item["browser_download_url"], digest)
+
+
 def ubuntu_lts():
     versions = re.findall(
         r"^Version: ([0-9.]+) LTS\b",
@@ -123,7 +153,9 @@ def ubuntu_lts():
 
 def resolve(key, arch, pin=""):
     if key == "grml":
-        return GrmlBuild(arch, pin or GRML_COMMIT)
+        if GRML_SHA.fullmatch(pin):
+            return GrmlBuild(arch, pin)
+        return grml_release(arch, pin)
     if pin and not re.fullmatch(r"\d+(?:\.\d+){1,3}|\d{2}H[12]", pin):
         raise ValueError("Enter a release version such as 26.04.1 or 13.03")
     if key in X86_ONLY and arch != "amd64":

@@ -18,7 +18,16 @@ from rich.progress import Progress
 from rich.table import Table
 
 from . import disks, grml_build
-from .catalog import ARCHES, TITLES, X86_ONLY, Asset, GrmlBuild, resolve
+from .catalog import (
+    ARCHES,
+    GRML_COMMIT,
+    GRML_SHA,
+    TITLES,
+    X86_ONLY,
+    Asset,
+    GrmlBuild,
+    resolve,
+)
 from .download import (
     cache_file,
     content_length,
@@ -52,7 +61,9 @@ def options():
         "--cache", type=Path, default=DEFAULT_CACHE, help="private download directory"
     )
     parser.add_argument(
-        "--rebuild-grml", action="store_true", help="refresh Debian packages in cached Grml images"
+        "--rebuild-grml",
+        action="store_true",
+        help="build Grml locally with Docker instead of downloading a release",
     )
     parser.add_argument("--no-storage", action="store_true", help="use the full disk for Ventoy")
     modes = parser.add_mutually_exclusive_group()
@@ -70,6 +81,8 @@ def options():
         parser.error("Use KEY=VALUE for overrides")
     if args.pin.keys() - {*TITLES, "ventoy", "ubuntu"}:
         parser.error("Unknown version override")
+    if args.rebuild_grml and args.pin.get("grml") and not GRML_SHA.fullmatch(args.pin["grml"]):
+        parser.error("Use a full grml-live commit SHA with --rebuild-grml or remove --rebuild-grml")
     allowed = {f"{k}.{a}" for k in TITLES for a in ARCHES if a == "amd64" or k not in X86_ONLY}
     if args.local.keys() - allowed:
         parser.error("Use a supported local image key such as grml.amd64")
@@ -114,8 +127,12 @@ def configure(args):
         choices.append(q.Choice(f"Download cache  ·  {args.cache}", "cache"))
         storage = "off" if args.no_storage else "16 GB exFAT"
         choices.append(q.Choice(f"Toggle separate storage volume  ·  {storage}", "storage"))
+        pin = args.pin.get("grml", "")
+        local_build = args.rebuild_grml or bool(GRML_SHA.fullmatch(pin))
         if "grml" in args.only:
-            mode = "rebuild" if args.rebuild_grml else "reuse verified builds"
+            mode = "local Docker build" if local_build else "GitHub release"
+            if pin:
+                mode += f" ({pin})"
             choices.append(q.Choice(f"Grml  ·  {mode}", "grml"))
         action = ask(q.select("Build options", choices=choices))
         if action == "go":
@@ -128,11 +145,12 @@ def configure(args):
         if action == "storage":
             args.no_storage = not args.no_storage
         if action == "grml":
-            args.rebuild_grml = not args.rebuild_grml
+            args.rebuild_grml = not local_build
+            args.pin.pop("grml", None)
         if action == "edit":
             key = ask(q.select("Release to override", choices=["ventoy", *args.only]))
             prompt = (
-                "Full grml-live commit SHA, local ISO path, or blank for tested version"
+                "Release tag, full grml-live commit SHA for Docker, local ISO path, or blank for latest"
                 if key == "grml"
                 else "Version, local ISO path, or blank for latest (Ubuntu LTS)"
             )
@@ -144,6 +162,8 @@ def configure(args):
                 args.local[f"{key}.{arch}"] = override
             else:
                 args.pin[key] = override
+                if key == "grml":
+                    args.rebuild_grml = False
                 for arch in ARCHES:
                     args.local.pop(f"{key}.{arch}", None)
 
@@ -157,6 +177,8 @@ def releases(args):
             if not path.is_file() or path.suffix.lower() != ".iso" or path.stat().st_size < 32768:
                 raise ValueError(f"Invalid local ISO {path}")
             return Asset(key, "local", arch, str(path), sha256(path))
+        if key == "grml" and args.rebuild_grml:
+            return GrmlBuild(arch, args.pin.get(key) or GRML_COMMIT)
         default = args.pin.get("ubuntu", "") if key in ("desktop", "server") else ""
         return resolve(key, arch, args.pin.get(key, default))
 
@@ -251,7 +273,7 @@ def preflight(assets, args):
     if (
         sys.stdin.isatty()
         and not (args.image or args.download_only)
-        and not ask(q.confirm("Download, build and verify the selected releases?"))
+        and not ask(q.confirm("Prepare and verify the selected images?"))
     ):
         raise KeyboardInterrupt
     for asset in windows:
