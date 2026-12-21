@@ -33,7 +33,7 @@ CURL = [
 ]
 
 
-GRML_COMMIT = "101593bce351ae73cf716461389c3380ef6a8951"
+GRML_COMMIT = (Path(__file__).with_name("grml") / "grml-live.commit").read_text().strip()
 
 
 @dataclass(frozen=True)

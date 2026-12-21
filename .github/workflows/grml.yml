@@ -1,0 +1,106 @@
+name: Grml ISOs
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/grml.yml
+      - rescue_usb/grml/**
+      - rescue_usb/grml_build.py
+
+permissions:
+  contents: read
+
+concurrency: grml-release-${{ github.ref }}
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+            efi: bootx64.efi
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            efi: bootaa64.efi
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    env:
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+      - name: Build and verify ISO
+        run: |
+          uv run --frozen python -u - <<'PY'
+          import os
+          from pathlib import Path
+          from rescue_usb.catalog import GRML_COMMIT, GrmlBuild
+          from rescue_usb.grml_build import build_iso
+
+          arch = os.environ["ARCH"]
+          out = Path("dist")
+          out.mkdir()
+          iso = build_iso(GrmlBuild(arch, GRML_COMMIT), out)
+          name = f"grml-rescue-{arch}.iso"
+          iso.rename(out / name)
+          iso.with_suffix(".iso.sha256").rename(out / (name + ".sha256"))
+          PY
+      - name: Show build errors
+        if: failure()
+        run: tail -n 100 dist/*.log || true
+      - name: Check boot files and live filesystem
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libarchive-tools
+          cd dist
+          name="grml-rescue-$ARCH"
+          bsdtar -tf "$name.iso" > files.txt
+          grep -Fx "EFI/BOOT/${{ matrix.efi }}" files.txt
+          grep -Fx "boot/grmlrescue$ARCH/vmlinuz" files.txt
+          grep -Fx "boot/grmlrescue$ARCH/initrd.img" files.txt
+          grep -Fx "live/$name/$name.squashfs" files.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: grml-${{ matrix.arch }}
+          path: |
+            dist/*.iso
+            dist/*.iso.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: grml-*
+          merge-multiple: true
+      - name: Verify transferred images
+        run: |
+          for arch in amd64 arm64; do
+            name="grml-rescue-$arch.iso"
+            echo "$(cat "$name.sha256")  $name" >> SHA256SUMS
+          done
+          sha256sum --strict -c SHA256SUMS
+      - name: Publish both architectures
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag="grml-$(date -u +%Y.%m.%d)-${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}"
+          gh release create "$tag" grml-rescue-amd64.iso grml-rescue-arm64.iso SHA256SUMS \
+            --target "$GITHUB_SHA" --latest --title "Grml Rescue ${tag#grml-}" \
+            --notes "Custom Debian live images built with grml-live. The rescue account logs in automatically and has passwordless sudo. Run \`startx\` for GNOME."
