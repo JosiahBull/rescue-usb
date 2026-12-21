@@ -1,6 +1,8 @@
 import io
 import json
+import os
 import plistlib
+import socket
 import struct
 import subprocess
 import tempfile
@@ -116,6 +118,57 @@ class BuilderTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "SHA-256"):
                     download(asset, cache, asset.url)
             self.assertEqual(list(cache.iterdir()), [])
+
+    def test_mac_authopen_receives_only_the_requested_descriptor(self):
+        with tempfile.TemporaryFile() as device, patch("subprocess.Popen") as start:
+
+            def send_device(command, stdin, stdout):
+                self.assertEqual(
+                    command,
+                    ["/usr/libexec/authopen", "-stdoutpipe", "-o", str(os.O_RDWR), "/dev/rdisk4"],
+                )
+                self.assertEqual(stdin, subprocess.DEVNULL)
+                socket.send_fds(stdout, [b"x"], [device.fileno()])
+                return start.return_value
+
+            start.side_effect = send_device
+            start.return_value.__enter__.return_value.wait.return_value = 0
+            with os.fdopen(disks.mac_open_device("/dev/rdisk4"), "r+b") as received:
+                self.assertTrue(
+                    os.path.samestat(os.fstat(received.fileno()), os.fstat(device.fileno()))
+                )
+
+    def test_mac_authopen_cancelled(self):
+        with patch("subprocess.Popen") as start:
+            start.return_value.__enter__.return_value.wait.return_value = 1
+            with self.assertRaises(PermissionError):
+                disks.mac_open_device("/dev/rdisk4")
+
+    def test_mac_open_tracks_whole_media_and_rejects_remounts(self):
+        drive = disks.Drive("/dev/disk4", "USB", 64_000_000_000, "id", ())
+        media = {
+            "BSD Name": "disk4",
+            "Whole": True,
+            "Writable": True,
+            "Preferred Block Size": 512,
+            "Size": drive.size,
+            "IORegistryEntryID": 73,
+        }
+        mounts = "/dev/disk40s1 on /Volumes/Other (exfat)"
+
+        def output(command, **kwargs):
+            return mounts if command[0] == "/sbin/mount" else plistlib.dumps([media])
+
+        with patch("subprocess.check_output", side_effect=output):
+            identity = disks.mac_media_id(drive)
+            disks.check_mac_open(drive, identity)
+            media["IORegistryEntryID"] = 74
+            with self.assertRaisesRegex(ValueError, "changed"):
+                disks.check_mac_open(drive, identity)
+            media["IORegistryEntryID"] = 73
+            mounts = "/dev/disk4s1 on /Volumes/Ventoy (exfat)"
+            with self.assertRaisesRegex(ValueError, "in use"):
+                disks.check_mac_open(drive, identity)
 
     def test_mac_discovery_limits_selection_to_external_usb(self):
         info = {

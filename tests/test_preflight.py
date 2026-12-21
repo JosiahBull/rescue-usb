@@ -70,6 +70,7 @@ class PreflightTests(unittest.TestCase):
             patch.object(cli.console, "print"),
             patch.object(cli.q, "text"),
             patch.object(cli.os, "geteuid", return_value=501),
+            patch.object(cli.sys, "platform", "linux"),
             patch.object(disks, "selected", return_value=drive),
             patch.object(cli, "ask", side_effect=["no", "ERASE /dev/disk4"]),
             patch.object(cli.subprocess, "run") as auth,
@@ -84,6 +85,24 @@ class PreflightTests(unittest.TestCase):
             command = write.call_args.args[0]
             self.assertEqual(command[:3], ["sudo", "-n", "--"])
             self.assertEqual(command[-2:], [disks.__file__, drive.token()])
+
+    def test_mac_explains_specific_device_without_sudo(self):
+        drive = disks.Drive("/dev/disk4", "SanDisk", 61_500_000_000, "id", ())
+        with (
+            patch.object(cli.console, "print") as message,
+            patch.object(cli.q, "text"),
+            patch.object(cli.os, "geteuid", return_value=501),
+            patch.object(cli.sys, "platform", "darwin"),
+            patch.object(disks, "selected", return_value=drive),
+            patch.object(cli, "ask", return_value="ERASE /dev/disk4"),
+            patch.object(cli.subprocess, "run") as auth,
+            patch.object(cli, "write") as write,
+        ):
+            cli.install_usb(drive, [], [], cli.STORAGE)
+            self.assertIn("authopen", str(message.call_args_list))
+            self.assertIn("/dev/rdisk4", str(message.call_args_list))
+            auth.assert_not_called()
+            self.assertEqual(write.call_args.args[0][0], cli.sys.executable)
 
     def test_grml_is_local_and_cache_is_verified_per_architecture(self):
         for arch in catalog.ARCHES:

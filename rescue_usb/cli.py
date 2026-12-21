@@ -355,7 +355,14 @@ def install_usb(drive, extents, images, storage):
     space = f" and {storage / 1e9:g} GB of exFAT storage" if storage else ""
     console.print(f"Install Ventoy with {len(images)} boot images{space}.")
     helper = [sys.executable, "-I", "-S", disks.__file__]
-    if os.geteuid():
+    mac = sys.platform == "darwin"
+    if mac and os.geteuid():
+        node = drive.path.replace("/dev/disk", "/dev/rdisk")
+        console.print(
+            f"After confirmation, macOS may ask [bold]authopen[/] for read/write access to {node}."
+        )
+        console.print("This opens the selected USB for writing. Python runs as your normal user.")
+    elif os.geteuid():
         console.print(
             f"Only the disk writer needs administrator access to unmount, write and verify {drive.path}."
         )
@@ -364,7 +371,7 @@ def install_usb(drive, extents, images, storage):
     if ask(q.text(f"Type {phrase} to proceed or press Ctrl+C to cancel")) != phrase:
         raise KeyboardInterrupt
     disks.selected(token)
-    if os.geteuid():
+    if not mac and os.geteuid():
         console.print(f"Rescue USB is running [bold]sudo -v[/] for {drive.path} in this terminal.")
         console.print("If prompted, enter your login password here. Typed characters stay hidden.")
         subprocess.run(["sudo", "-v"], check=True)

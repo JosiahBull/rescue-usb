@@ -5,6 +5,7 @@ import json
 import os
 import plistlib
 import re
+import socket
 import stat
 import subprocess
 import sys
@@ -98,11 +99,65 @@ def selected(token):
     raise ValueError("Selected USB changed or disappeared. Select it again.")
 
 
+def mac_media_id(drive):
+    """Track the physical media even when macOS detaches its partition objects."""
+    media = plistlib.loads(
+        subprocess.check_output(["/usr/sbin/ioreg", "-a", "-r", "-c", "IOMedia"])
+    )
+    matches = [
+        entry["IORegistryEntryID"]
+        for entry in media
+        if entry.get("BSD Name") == Path(drive.path).name
+        and entry.get("Whole")
+        and entry.get("Writable")
+        and entry.get("Preferred Block Size") == 512
+        and entry.get("Size") == drive.size
+    ]
+    if len(matches) != 1:
+        raise ValueError("Cannot identify physical USB media")
+    return matches[0]
+
+
+def check_mac_open(drive, media_id):
+    # Opening a whole device for writing can hide all partitions from diskutil.
+    # Recheck the IOKit object and the kernel mount list while holding the fd.
+    mounts = subprocess.check_output(["/sbin/mount"], text=True)
+    device = re.escape(drive.path)
+    if re.search(rf"^{device}(?:s[0-9]+)* on ", mounts, re.MULTILINE):
+        raise ValueError("USB is still in use")
+    if mac_media_id(drive) != media_id:
+        raise ValueError("Physical USB media changed before write")
+
+
+def mac_open_device(node):
+    """Ask macOS for access to one device without running Python as root."""
+    receiver, sender = socket.socketpair()
+    with (
+        receiver,
+        sender,
+        subprocess.Popen(
+            ["/usr/libexec/authopen", "-stdoutpipe", "-o", str(os.O_RDWR), node],
+            stdin=subprocess.DEVNULL,
+            stdout=sender,
+        ) as proc,
+    ):
+        sender.close()
+        _, descriptors, _, _ = socket.recv_fds(receiver, 64, 1)
+        if proc.wait() or len(descriptors) != 1:
+            for fd in descriptors:
+                os.close(fd)
+            raise PermissionError(f"macOS did not grant access to {node}")
+        return descriptors[0]
+
+
 def open_usb(token):
     drive = selected(token)
     mac = sys.platform == "darwin"
     if mac:
-        subprocess.run(["/usr/sbin/diskutil", "unmountDisk", drive.path], stdout=sys.stderr, check=True)
+        media_id = mac_media_id(drive)
+        subprocess.run(
+            ["/usr/sbin/diskutil", "unmountDisk", drive.path], stdout=sys.stderr, check=True
+        )
         node = drive.path.replace("/dev/disk", "/dev/rdisk")
     else:
         for mount in sorted(drive.mounted, key=len, reverse=True):
@@ -111,12 +166,25 @@ def open_usb(token):
     if selected(token).mounted:
         raise ValueError("USB is still in use")
     flags = os.O_RDWR | os.O_NOFOLLOW
-    fd = os.open(node, flags if mac else flags | os.O_EXCL)
+    before = os.stat(node, follow_symlinks=False)
+    if mac and os.geteuid():
+        fd = mac_open_device(node)
+    else:
+        fd = os.open(node, flags if mac else flags | os.O_EXCL)
     try:
-        mode = os.fstat(fd).st_mode
+        opened = os.fstat(fd)
+        mode = opened.st_mode
         if not (stat.S_ISCHR(mode) if mac else stat.S_ISBLK(mode)):
             raise ValueError("Invalid device node")
-        if selected(token).mounted or not os.path.samestat(os.stat(node), os.fstat(fd)):
+        if mac:
+            check_mac_open(drive, media_id)
+        elif selected(token).mounted:
+            raise ValueError("USB is still in use")
+        if (
+            not os.path.samestat(before, opened)
+            or before.st_rdev != opened.st_rdev
+            or not os.path.samestat(os.stat(node, follow_symlinks=False), opened)
+        ):
             raise ValueError("Device changed before write")
         return os.fdopen(fd, "r+b", buffering=0)
     except BaseException:
