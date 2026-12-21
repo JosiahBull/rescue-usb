@@ -343,6 +343,36 @@ def write(command, extents, images):
             raise RuntimeError("Writer failed. Check the error above before retrying.")
 
 
+def install_usb(drive, extents, images, storage):
+    """Confirm the exact target before requesting administrator access in Terminal."""
+    token = drive.token()
+    disks.selected(token)
+    console.print("\n[bold cyan]Rescue USB · Install to USB[/]")
+    console.print(f"{drive.name}  {drive.size / 1e9:.1f} GB  {drive.path}", markup=False)
+    if drive.mounted:
+        console.print("Mounted at " + ", ".join(drive.mounted), markup=False)
+    console.print("[bold red]This will erase every partition and file on the selected USB.[/]")
+    space = f" and {storage / 1e9:g} GB of exFAT storage" if storage else ""
+    console.print(f"Install Ventoy with {len(images)} boot images{space}.")
+    helper = [sys.executable, "-I", "-S", disks.__file__]
+    if os.geteuid():
+        console.print(
+            f"Only the disk writer needs administrator access to unmount, write and verify {drive.path}."
+        )
+        console.print(f"Writer  {disks.__file__}", markup=False)
+    phrase = f"ERASE {drive.path}"
+    if ask(q.text(f"Type {phrase} to proceed or press Ctrl+C to cancel")) != phrase:
+        raise KeyboardInterrupt
+    disks.selected(token)
+    if os.geteuid():
+        console.print(f"Rescue USB is running [bold]sudo -v[/] for {drive.path} in this terminal.")
+        console.print("If prompted, enter your login password here. Typed characters stay hidden.")
+        subprocess.run(["sudo", "-v"], check=True)
+        helper = ["sudo", "-n", "--", *helper]
+    write([*helper, token], extents, images)
+    console.print(f"[green]Wrote and verified {drive.path}[/]")
+
+
 def build(args):
     console.print("[bold cyan]Rescue USB[/]   Ubuntu LTS · architecture-aware rescue media")
     configure(args)
@@ -376,25 +406,14 @@ def build(args):
                     raise ValueError(
                         "Selected drive contains a build input. Use a different target."
                     )
-        helper = [sys.executable, "-I", "-S", disks.__file__]
         with tempfile.TemporaryDirectory(dir=cache) as scratch:
             extents = plan(size, storage, archive, images, Path(scratch))
             if args.image:
+                helper = [sys.executable, "-I", "-S", disks.__file__]
                 write([*helper, "--image", str(args.image), str(size)], extents, images)
                 console.print(f"Created {args.image}")
                 return
-            console.print(
-                f"[bold red]Erase all partitions on {drive.path}[/]  {drive.name}  {size / 1e9:.1f} GB"
-            )
-            phrase = f"ERASE {drive.path}"
-            if ask(q.text(f"Type {phrase} to proceed")) != phrase:
-                raise KeyboardInterrupt
-            disks.selected(drive.token())
-            if os.geteuid():
-                subprocess.run(["sudo", "-v"], check=True)
-                helper = ["sudo", "--", *helper]
-            write([*helper, drive.token()], extents, images)
-            console.print(f"[green]Wrote and verified {drive.path}[/]")
+            install_usb(drive, extents, images, storage)
 
 
 def main():

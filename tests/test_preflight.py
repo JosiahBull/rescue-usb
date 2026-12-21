@@ -4,7 +4,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from rescue_usb import catalog, cli, grml_build
+from rescue_usb import catalog, cli, disks, grml_build
 from rescue_usb.download import cache_file, sha256
 
 
@@ -63,6 +63,27 @@ class PreflightTests(unittest.TestCase):
             self.assertRaisesRegex(ValueError, "Insufficient cache"),
         ):
             cli.preflight([new], self.args)
+
+    def test_usb_confirmation_precedes_sudo_and_write(self):
+        drive = disks.Drive("/dev/disk4", "SanDisk", 61_500_000_000, "id", ("/Volumes/Ventoy",))
+        with (
+            patch.object(cli.console, "print"),
+            patch.object(cli.q, "text"),
+            patch.object(cli.os, "geteuid", return_value=501),
+            patch.object(disks, "selected", return_value=drive),
+            patch.object(cli, "ask", side_effect=["no", "ERASE /dev/disk4"]),
+            patch.object(cli.subprocess, "run") as auth,
+            patch.object(cli, "write") as write,
+        ):
+            with self.assertRaises(KeyboardInterrupt):
+                cli.install_usb(drive, [], [], cli.STORAGE)
+            auth.assert_not_called()
+            write.assert_not_called()
+            cli.install_usb(drive, [], [], cli.STORAGE)
+            auth.assert_called_once_with(["sudo", "-v"], check=True)
+            command = write.call_args.args[0]
+            self.assertEqual(command[:3], ["sudo", "-n", "--"])
+            self.assertEqual(command[-2:], [disks.__file__, drive.token()])
 
     def test_grml_is_local_and_cache_is_verified_per_architecture(self):
         for arch in catalog.ARCHES:
