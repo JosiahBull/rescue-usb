@@ -12,12 +12,12 @@ ARCHES = ("amd64", "arm64")
 TITLES = {
     "desktop": "Ubuntu Desktop",
     "server": "Ubuntu Server",
-    "systemrescue": "SystemRescue (Linux Tools)",
+    "grml": "Grml Rescue (Linux Tools)",
     "hirens": "Hiren (Windows Tools)",
     "memtest": "Memtest86+",
     "windows": "Windows 11",
 }
-X86_ONLY = {"systemrescue", "hirens"}
+X86_ONLY = {"hirens"}
 CURL = [
     "curl",
     "-q",
@@ -31,6 +31,28 @@ CURL = [
     "3",
     "--show-error",
 ]
+
+
+GRML_COMMIT = "101593bce351ae73cf716461389c3380ef6a8951"
+
+
+@dataclass(frozen=True)
+class GrmlBuild:
+    arch: str
+    commit: str
+    key = "grml"
+
+    def __post_init__(self):
+        if self.arch not in ARCHES or not re.fullmatch("[a-f0-9]{40}", self.commit):
+            raise ValueError("Grml needs a supported architecture and full grml-live commit SHA")
+
+    @property
+    def version(self):
+        return self.commit[:12]
+
+    @property
+    def stem(self):
+        return f"grml-{self.version}-{self.arch}"
 
 
 @dataclass(frozen=True)
@@ -100,6 +122,8 @@ def ubuntu_lts():
 
 
 def resolve(key, arch, pin=""):
+    if key == "grml":
+        return GrmlBuild(arch, pin or GRML_COMMIT)
     if pin and not re.fullmatch(r"\d+(?:\.\d+){1,3}|\d{2}H[12]", pin):
         raise ValueError("Enter a release version such as 26.04.1 or 13.03")
     if key in X86_ONLY and arch != "amd64":
@@ -116,18 +140,6 @@ def resolve(key, arch, pin=""):
             else f"https://cdimage.ubuntu.com/ubuntu/releases/{version}/release/"
         )
         return Asset(key, version, arch, base + name, checksum(base + "SHA256SUMS", name))
-    if key == "systemrescue":
-        base = "https://www.system-rescue.org/"
-        version = pin or match(r"systemrescue-([\d.]+)-amd64.iso", fetch(base + "Download/"), key)
-        name = f"systemrescue-{version}-amd64.iso"
-        path = f"releases/{version}/{name}"
-        return Asset(
-            key,
-            version,
-            arch,
-            "https://fastly-cdn.system-rescue.org/" + path,
-            checksum(base + path + ".sha256", name),
-        )
     if key == "hirens":
         page = "https://www.hirensbootcd.org/download/"
         html = fetch(page)

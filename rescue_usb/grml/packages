@@ -1,0 +1,33 @@
+PACKAGES install
+
+# Boot and hardware
+systemd-sysv udev libpam-systemd live-boot live-boot-initramfs-tools
+initramfs-tools busybox kmod xz-utils zstd keyboard-configuration
+firmware-linux-free firmware-realtek firmware-iwlwifi firmware-atheros
+firmware-brcm80211 firmware-mediatek firmware-amd-graphics
+pciutils usbutils lshw dmidecode efibootmgr
+
+# Filesystems, imaging, diagnostics and repair
+coreutils fdisk gdisk parted gparted dosfstools mtools exfatprogs ntfs-3g
+btrfs-progs xfsprogs e2fsprogs f2fs-tools squashfs-tools
+cryptsetup lvm2 mdadm smartmontools nvme-cli hdparm sdparm sg3-utils
+gddrescue testdisk partclone rsync fio ncdu lsof strace
+
+# Network
+network-manager wpasupplicant iw rfkill ethtool iproute2 iputils-ping
+dnsutils openssh-client curl wget ca-certificates tcpdump nfs-common cifs-utils
+
+# Shell and desktop
+zsh git tmux grc vim nano less tree htop procps psmisc file
+sudo locales tzdata unzip zip jq python3 man-db
+xserver-xorg-core xserver-xorg-input-libinput xinit xauth x11-xserver-utils
+x11-utils x11-xkb-utils dbus-x11 gnome-session gnome-session-xsession gnome-shell gnome-terminal nautilus gnome-text-editor rofi firefox-esr dbus-user-session pkexec
+xdg-utils fonts-dejavu-core fonts-powerline adwaita-icon-theme
+libgl1-mesa-dri dconf-cli xserver-xorg-video-fbdev
+
+PACKAGES install AMD64
+linux-image-amd64 grub-pc-bin grub-efi-amd64-bin grub-efi-ia32-bin
+xserver-xorg-video-vesa
+
+PACKAGES install ARM64
+linux-image-arm64 grub-efi-arm64-bin

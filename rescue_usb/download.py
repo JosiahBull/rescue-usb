@@ -4,7 +4,6 @@ import hashlib
 import re
 import shutil
 import subprocess
-import tempfile
 import zipfile
 from pathlib import Path
 
@@ -113,57 +112,3 @@ def download(asset, cache, url):
         with archive.open(images[0]) as source, iso.open("wb") as dest:
             shutil.copyfileobj(source, dest)
         return iso
-
-
-def customize(source, recipe, cache):
-    """Add ISO files and an XZ-compressed SystemRescue module to the original ISO."""
-    additions = recipe / "iso_add"
-    overlay = recipe / "build_into_srm"
-    if not (additions.is_dir() or overlay.is_dir()):
-        raise ValueError("Recipe needs iso_add/ or build_into_srm/")
-    if (recipe / "iso_delete").exists() or any(overlay.glob(".squashfs-*")):
-        raise ValueError(
-            "This builder supports additions only. Supply a prebuilt ISO for other recipes."
-        )
-    dest = cache / "custom-systemrescue.iso"
-    if source.resolve() == dest.resolve():
-        raise ValueError("Choose a separate base ISO")
-    with tempfile.TemporaryDirectory(dir=cache) as tmp:
-        work = Path(tmp)
-        output = work / "result.iso"
-        command = ["xorriso", "-abort_on", "FAILURE", "-indev", str(source), "-outdev", str(output)]
-        if additions.is_dir():
-            command.extend(["-map", str(additions.resolve()), "/"])
-        if overlay.is_dir():
-            module = work / "customize.srm"
-            subprocess.run(
-                [
-                    "mksquashfs",
-                    str(overlay.resolve()),
-                    str(module),
-                    "-noappend",
-                    "-all-root",
-                    "-comp",
-                    "xz",
-                    "-b",
-                    "1M",
-                    "-no-xattrs",
-                ],
-                check=True,
-            )
-            config = work / "200-customize.yaml"
-            config.write_text("global:\n    loadsrm: true\n")
-            command.extend(
-                [
-                    "-map",
-                    str(module),
-                    "/sysresccd/customize.srm",
-                    "-map",
-                    str(config),
-                    "/sysrescue.d/200-customize.yaml",
-                ]
-            )
-        command.extend(["-boot_image", "any", "replay", "-commit", "-end"])
-        subprocess.run(command, check=True)
-        output.replace(dest)
-    return dest

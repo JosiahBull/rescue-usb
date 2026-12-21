@@ -30,7 +30,7 @@ class BuilderTests(unittest.TestCase):
     def test_architecture_filter_and_large_exfat_files(self):
         with tempfile.TemporaryDirectory() as folder:
             images = []
-            for key, arch in [("systemrescue", "amd64"), ("server", "arm64")]:
+            for key, arch in [("grml", "amd64"), ("server", "arm64")]:
                 asset = catalog.Asset(key, "local", arch, "", "b" * 64)
                 path = Path(folder) / asset.stem
                 with path.open("wb") as stream:
@@ -42,7 +42,7 @@ class BuilderTests(unittest.TestCase):
             try:
                 menu = json.loads(root.opendir("ventoy").open("ventoy.json").read())
                 self.assertEqual(menu["image_list_aa64"], ["/ISO/server-local-arm64.iso"])
-                self.assertEqual(menu["image_list_uefi"], ["/ISO/systemrescue-local-amd64.iso"])
+                self.assertEqual(menu["image_list_uefi"], ["/ISO/grml-local-amd64.iso"])
                 for asset, _ in images:
                     file = root.opendir("ISO").open(asset.stem + ".iso")
                     self.assertEqual(file.File.filesize, 9_000_000_000)

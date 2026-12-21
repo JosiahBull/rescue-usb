@@ -17,12 +17,11 @@ from rich.console import Console
 from rich.progress import Progress
 from rich.table import Table
 
-from . import disks
-from .catalog import ARCHES, TITLES, X86_ONLY, Asset, resolve
+from . import disks, grml_build
+from .catalog import ARCHES, TITLES, X86_ONLY, Asset, GrmlBuild, resolve
 from .download import (
     cache_file,
     content_length,
-    customize,
     download,
     sha256,
     windows_link,
@@ -43,12 +42,18 @@ def ask(prompt):
 
 def options():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--only", nargs="+", choices=TITLES, help="select tools without the checklist")
+    parser.add_argument(
+        "--only", nargs="+", choices=TITLES, help="select tools without the checklist"
+    )
     parser.add_argument("--arch", choices=(*ARCHES, "both"), default="both")
     parser.add_argument("--pin", action="append", default=[], metavar="TOOL=VERSION")
     parser.add_argument("--local", action="append", default=[], metavar="TOOL.ARCH=ISO")
-    parser.add_argument("--cache", type=Path, default=DEFAULT_CACHE, help="private download directory")
-    parser.add_argument("--recipe", type=Path, help="SystemRescue customization recipe")
+    parser.add_argument(
+        "--cache", type=Path, default=DEFAULT_CACHE, help="private download directory"
+    )
+    parser.add_argument(
+        "--rebuild-grml", action="store_true", help="refresh Debian packages in cached Grml images"
+    )
     parser.add_argument("--no-storage", action="store_true", help="use the full disk for Ventoy")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--list", action="store_true", help="resolve releases only")
@@ -67,7 +72,7 @@ def options():
         parser.error("Unknown version override")
     allowed = {f"{k}.{a}" for k in TITLES for a in ARCHES if a == "amd64" or k not in X86_ONLY}
     if args.local.keys() - allowed:
-        parser.error("Use a supported local image key such as systemrescue.amd64")
+        parser.error("Use a supported local image key such as grml.amd64")
     return args
 
 
@@ -109,8 +114,9 @@ def configure(args):
         choices.append(q.Choice(f"Download cache  ·  {args.cache}", "cache"))
         storage = "off" if args.no_storage else "16 GB exFAT"
         choices.append(q.Choice(f"Toggle separate storage volume  ·  {storage}", "storage"))
-        if "systemrescue" in args.only and args.arch != "arm64":
-            choices.append(q.Choice(f"SystemRescue recipe  ·  {args.recipe or 'stock ISO'}", "recipe"))
+        if "grml" in args.only:
+            mode = "rebuild" if args.rebuild_grml else "reuse verified builds"
+            choices.append(q.Choice(f"Grml  ·  {mode}", "grml"))
         action = ask(q.select("Build options", choices=choices))
         if action == "go":
             return
@@ -121,12 +127,16 @@ def configure(args):
             args.cache = Path(folder) if folder else DEFAULT_CACHE
         if action == "storage":
             args.no_storage = not args.no_storage
-        if action == "recipe":
-            folder = ask(q.path("Recipe directory (empty for stock)", only_directories=True))
-            args.recipe = Path(folder).expanduser() if folder else None
+        if action == "grml":
+            args.rebuild_grml = not args.rebuild_grml
         if action == "edit":
             key = ask(q.select("Release to override", choices=["ventoy", *args.only]))
-            override = ask(q.text("Version, local ISO path, or blank for latest (Ubuntu LTS)")).strip()
+            prompt = (
+                "Full grml-live commit SHA, local ISO path, or blank for tested version"
+                if key == "grml"
+                else "Version, local ISO path, or blank for latest (Ubuntu LTS)"
+            )
+            override = ask(q.text(prompt)).strip()
             if key != "ventoy" and override.lower().endswith(".iso"):
                 arch = "amd64" if key in X86_ONLY else args.arch
                 if arch == "both":
@@ -160,15 +170,14 @@ def releases(args):
             requests.append((key, arch))
     if len(requests) == 1:
         raise ValueError("Select at least one tool for this architecture")
-    if args.recipe and not args.recipe.is_dir():
-        raise ValueError("Select a SystemRescue recipe directory")
-    if args.recipe and ("systemrescue", "amd64") not in requests:
-        raise ValueError("The recipe requires SystemRescue and x86-64")
     with console.status("Resolving versions and checksums…"), ThreadPoolExecutor(4) as pool:
         assets = list(pool.map(lookup, requests))
     table = Table("Tool", "Release", "Architecture", "Source", header_style="bold cyan")
     for asset in assets:
-        source = asset.url if asset.version == "local" else asset.url.split("/")[2]
+        if isinstance(asset, GrmlBuild):
+            source = "Local Docker build"
+        else:
+            source = asset.url if asset.version == "local" else asset.url.split("/")[2]
         table.add_row(TITLES.get(asset.key, "Ventoy"), asset.version, asset.arch, source)
     console.print(table)
     return assets
@@ -182,53 +191,84 @@ def manual_link(asset):
     return link
 
 
+# Content-Length for the English US Windows 11 ISOs, keyed by Microsoft SHA-256.
+# New downloads get a fresh HEAD check once their temporary links are available.
+WINDOWS_BYTES = {
+    "bd4307df32bc8af33b39ccecb1174aeb345386630f89a2b86c7a4e36b55ea650": 9_047_330_816,
+    "8992f2d2cfd2fa647e579e9eb31fc21f34da8333c29b6170fde17d2ed6623e9c": 8_528_523_264,
+}
+
+
+def check_space(cache, sizes, builds, estimated=False):
+    # Both compressed live images currently fit in about 0.8 GiB each.
+    # Docker stores the build root separately from the ISO cache.
+    required = builds * GIB
+    for asset, length in sizes.items():
+        partial = cache_file(asset, cache).with_suffix(".part")
+        used = partial.stat().st_size if partial.is_file() else 0
+        required += max(0, (length or 0) - used)
+    free = shutil.disk_usage(cache).free
+    label = "Estimated cache space" if estimated or builds else "Minimum cache space"
+    console.print(f"{label} needed  {required / GIB:.2f} GiB. {free / GIB:.2f} GiB available.")
+    if required + (256 << 20) > free:
+        raise ValueError(
+            "Insufficient cache space. Use --cache on another disk or select fewer tools."
+        )
+
+
 def preflight(assets, args):
     cache = args.cache
     links = {}
-    required = 0
-    unknown = []
+    windows = []
+    builds = 0
+    sizes = {}
     with ThreadPoolExecutor(4) as pool:
-        sizes = {}
+        pending = {}
         for asset in assets:
+            if isinstance(asset, GrmlBuild):
+                if args.rebuild_grml or not grml_build.cached(asset, cache):
+                    builds += 1
+                continue
             if asset.version == "local":
                 continue
             path = cache_file(asset, cache)
             if path.is_file() and sha256(path) == asset.digest:
                 continue
-            url = asset.url
             if asset.key == "windows":
-                console.print(f"Requesting Windows {asset.arch} download link…")
-                try:
-                    url = windows_link(asset.url)
-                except Exception as exc:
-                    if not sys.stdin.isatty():
-                        raise
-                    console.print(str(exc).splitlines()[0], markup=False)
-                    url = manual_link(asset)
-            links[asset] = url
-            sizes[asset] = pool.submit(content_length, url)
-        for asset, future in sizes.items():
-            length = future.result()
-            if length is None:
-                unknown.append(asset.stem)
-                continue
-            partial = cache_file(asset, cache).with_suffix(".part")
-            used = partial.stat().st_size if partial.exists() else 0
-            required += max(0, length - used)
+                windows.append(asset)
+                sizes[asset] = WINDOWS_BYTES.get(asset.digest, 6 * GIB)
+            else:
+                links[asset] = asset.url
+                pending[asset] = pool.submit(content_length, asset.url)
+        sizes.update({asset: future.result() for asset, future in pending.items()})
+
+    # Avoid launching Chromium or requesting expiring links on a full disk.
+    check_space(cache, sizes, builds, any(a.digest not in WINDOWS_BYTES for a in windows))
+    if builds:
+        if not shutil.which("docker"):
+            raise ValueError("Install Docker to build Grml or supply a local ISO with --local.")
+        console.print("Grml also needs temporary space in Docker for one build at a time.")
+    if (
+        sys.stdin.isatty()
+        and not (args.image or args.download_only)
+        and not ask(q.confirm("Download, build and verify the selected releases?"))
+    ):
+        raise KeyboardInterrupt
+    for asset in windows:
+        console.print(f"Requesting Windows {asset.arch} download link…")
+        try:
+            links[asset] = windows_link(asset.url)
+        except Exception as exc:
+            if not sys.stdin.isatty():
+                raise
+            console.print(str(exc).splitlines()[0], markup=False)
+            links[asset] = manual_link(asset)
+        sizes[asset] = content_length(links[asset]) or WINDOWS_BYTES.get(asset.digest)
+    if windows:
+        check_space(cache, sizes, builds)
+    unknown = [asset.stem for asset, size in sizes.items() if size is None]
     if unknown:
         console.print("Size unavailable for " + ", ".join(unknown), style="yellow")
-    if args.recipe:
-        # The ISO rebuild needs another copy plus the compressed overlay.
-        base = next(asset for asset in assets if asset.key == "systemrescue")
-        if base in sizes:
-            required += sizes[base].result() or 0
-        else:
-            source = Path(base.url) if base.version == "local" else cache_file(base, cache)
-            required += source.stat().st_size
-    free = shutil.disk_usage(cache).free
-    console.print(f"Downloads need at least {required / GIB:.2f} GiB. {free / GIB:.2f} GiB available.")
-    if required + (256 << 20) > free:
-        raise ValueError("Insufficient cache space. Use --cache on another disk or select fewer tools.")
     return links
 
 
@@ -237,6 +277,9 @@ def stage(assets, args):
     images = []
     for i, asset in enumerate(assets, 1):
         console.print(f"[cyan]{i}/{len(assets)}[/]  {asset.stem}")
+        if isinstance(asset, GrmlBuild):
+            images.append(grml_build.stage(asset, args.cache, args.rebuild_grml))
+            continue
         if asset.version == "local":
             path = Path(asset.url)
         else:
@@ -249,10 +292,7 @@ def stage(assets, args):
         if asset.key == "ventoy":
             archive = path
             continue
-        if asset.key == "systemrescue" and args.recipe:
-            path = customize(path, args.recipe, args.cache)
-            asset = Asset(asset.key, asset.version + "-custom", asset.arch, str(path), sha256(path))
-        elif asset.key == "memtest" and asset.version != "local":
+        if asset.key == "memtest" and asset.version != "local":
             asset = Asset(asset.key, asset.version, asset.arch, str(path), sha256(path))
         images.append((asset, path))
     return archive, images
@@ -304,7 +344,7 @@ def write(command, extents, images):
 
 
 def build(args):
-    console.print("[bold cyan]Rescue USB[/]   Ubuntu LTS · latest stable tools")
+    console.print("[bold cyan]Rescue USB[/]   Ubuntu LTS · architecture-aware rescue media")
     configure(args)
     assets = releases(args)
     if args.list:
@@ -319,12 +359,6 @@ def build(args):
     with (cache / ".lock").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         console.print(f"Cache  {cache}   {shutil.disk_usage(cache).free / GIB:.1f} GiB free")
-        if (
-            sys.stdin.isatty()
-            and not (args.image or args.download_only)
-            and not ask(q.confirm("Download and verify the selected releases?"))
-        ):
-            return
         archive, images = stage(assets, args)
         needed = sum(path.stat().st_size for _, path in images)
         console.print(f"[green]Ready[/]   {needed / GIB:.2f} GiB of boot images")
@@ -339,7 +373,9 @@ def build(args):
             for mount in drive.mounted:
                 sources = [cache, Path.cwd(), Path(__file__), *(p for _, p in images)]
                 if any(p.resolve().is_relative_to(Path(mount).resolve()) for p in sources):
-                    raise ValueError("Selected drive contains a build input. Use a different target.")
+                    raise ValueError(
+                        "Selected drive contains a build input. Use a different target."
+                    )
         helper = [sys.executable, "-I", "-S", disks.__file__]
         with tempfile.TemporaryDirectory(dir=cache) as scratch:
             extents = plan(size, storage, archive, images, Path(scratch))
