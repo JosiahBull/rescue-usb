@@ -257,6 +257,21 @@ def transfer(target, size, regions, source):
         raise OSError("Boot area verification failed")
 
 
+def eject_verified_mac(drive, media_id):
+    # Closing the raw device can make the disk disappear before diskutil runs.
+    # Never eject a different disk or report a verified write as a failed one.
+    try:
+        if mac_media_id(drive) != media_id:
+            raise ValueError("device identity changed")
+        subprocess.run(["/usr/sbin/diskutil", "eject", drive.path], check=True)
+    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+        print(
+            f"Write verified. Could not confirm ejection of {drive.path} ({exc}). "
+            "If the USB is still mounted, eject it in Finder before unplugging.",
+            file=sys.stderr,
+        )
+
+
 if __name__ == "__main__":
     os.environ["PATH"] = "/usr/sbin:/usr/bin:/sbin:/bin"
     if sys.argv[1] == "--image":
@@ -275,9 +290,11 @@ if __name__ == "__main__":
     token = sys.argv[1]
     drive = selected(token)
     regions = json.loads(sys.stdin.buffer.readline(65536))
+    if sys.platform == "darwin":
+        media_id = mac_media_id(drive)
     with open_usb(token) as device:
         transfer(device, drive.size, regions, sys.stdin.buffer)
     if sys.platform == "darwin":
-        subprocess.run(["/usr/sbin/diskutil", "eject", drive.path], check=True)
+        eject_verified_mac(drive, media_id)
     else:
         subprocess.run(["blockdev", "--rereadpt", drive.path], check=True)

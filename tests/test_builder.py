@@ -119,6 +119,19 @@ class BuilderTests(unittest.TestCase):
                     download(asset, cache, asset.url)
             self.assertEqual(list(cache.iterdir()), [])
 
+    def test_eject_after_verification_checks_identity_and_handles_missing_disk(self):
+        drive = disks.Drive("/dev/disk4", "USB", 64_000_000_000, "id", ())
+        with (
+            patch.object(disks, "mac_media_id", side_effect=[74, 73]),
+            patch("subprocess.run", side_effect=subprocess.CalledProcessError(1, "diskutil")) as run,
+            patch("sys.stderr", new_callable=io.StringIO) as warnings,
+        ):
+            disks.eject_verified_mac(drive, 73)
+            run.assert_not_called()
+            disks.eject_verified_mac(drive, 73)
+            run.assert_called_once_with(["/usr/sbin/diskutil", "eject", drive.path], check=True)
+            self.assertEqual(warnings.getvalue().count("Write verified."), 2)
+
     def test_mac_authopen_receives_only_the_requested_descriptor(self):
         with tempfile.TemporaryFile() as device, patch("subprocess.Popen") as start:
 
